@@ -14,7 +14,7 @@ Already cloned without ThinkARM? Run `git submodule update --init --recursive`.
 
 ## Evaluate a model
 
-Run commands from the repository root. `configs/llm.yaml` already points to the
+Run commands from the repository root. `configs/labeling/llm.yaml` already points to the
 evaluation data below; use it directly.
 
 1. Set your API key in your shell or `.env`. To create a credentials file:
@@ -26,7 +26,7 @@ evaluation data below; use it directly.
    Fill in `OPENAI_API_KEY` or `LABELER_API_KEY` (which takes precedence).
    Existing shell values override `.env`; credentials files are gitignored.
 
-2. Edit `model` and `base_url` in `configs/llm.yaml`. Use your server's model
+2. Edit `model` and `base_url` in `configs/labeling/llm.yaml`. Use your server's model
    name and API root, such as `http://localhost:4000/v1`. For OpenAI, use
    `https://api.openai.com/v1` and set `chat_template_kwargs: null`.
 
@@ -46,7 +46,7 @@ evaluation data below; use it directly.
 4. Label and evaluate:
 
    ```bash
-   uv run python -m labeling label configs/llm.yaml --run thinkarm-1
+   uv run python -m labeling label configs/labeling/llm.yaml --run thinkarm-1
    uv run python -m labeling evaluate --labels runs/thinkarm-1/labels.jsonl --human data/thinkarm/human.jsonl
    ```
 
@@ -84,11 +84,11 @@ uv run python scripts/convert_thinkarm.py deepseekR1 --out data/thinkarm-all
 uv run python scripts/convert_thinkarm.py deepseekR1 --limit 20 --out data/thinkarm-20
 ```
 
-Set `input` in `configs/llm.yaml` to the exported `traces.jsonl`, then use a new
+Set `input` in `configs/labeling/llm.yaml` to the exported `traces.jsonl`, then use a new
 run name:
 
 ```bash
-uv run python -m labeling label configs/llm.yaml --run thinkarm-20
+uv run python -m labeling label configs/labeling/llm.yaml --run thinkarm-20
 ```
 
 Both modes also write available matching annotations to `human.jsonl`; evaluation
@@ -117,7 +117,7 @@ Each question is one request, `concurrency` at a time. Results go to
 Failed questions give a nonzero exit status; repeat the command to retry only those. Only
 `concurrency` and `limit` may change when resuming.
 
-To label the result, set `input: data/new/<name>/traces.jsonl` in `configs/llm.yaml`.
+To label the result, set `input: data/new/<name>/traces.jsonl` in `configs/labeling/llm.yaml`.
 
 `reward` is null until a grader exists: add a `grade(row) -> float` function to
 `generation.run.GRADERS` and name it in the config's `grader`.
@@ -143,7 +143,7 @@ Wait for `basal: model ... ready` (the first start downloads the model and compi
 several minutes). Then, from this repository, in another shell:
 
 ```bash
-uv run python -m labeling label configs/basal.yaml --run basal-1
+uv run python -m labeling label configs/labeling/basal.yaml --run basal-1
 uv run python -m labeling evaluate --labels runs/basal-1/labels.jsonl --human data/thinkarm/human.jsonl
 ```
 
@@ -153,7 +153,7 @@ the problem, but no other sentences of the response, so it is the same for every
 (about 5.5k tokens). The request asks one question per sentence that quotes the sentence, with
 only the label names as options (`criteria`, `src/labeling/prompts/basal.md`); each sentence is
 judged without its surrounding context. The server reads the shared state once per request.
-`configs/basal.yaml` also sets the server address (`base_url`) and `concurrency`; `labels.jsonl`
+`configs/labeling/basal.yaml` also sets the server address (`base_url`) and `concurrency`; `labels.jsonl`
 stores every label's probability in `probs`. The run prints the labeling time per trace and per
 sentence for comparison with an LLM run on the same traces.
 

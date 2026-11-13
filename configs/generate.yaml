@@ -1,13 +1,13 @@
-dataset: HuggingFaceH4/MATH-500   # HF dataset name, or a path ending in .json / .jsonl
+dataset: data/benchmarks/benchmark_om.jsonl   # HF dataset name, or a path ending in .json / .jsonl
 subset: null                      # HF config name, if the dataset has several
 split: test                       # required for HF, ignored for local files
-question_column: problem
-answer_column: answer             # optional; copied to `reference`
-id_column: null                   # optional; default is the row index
+question_column: task
+answer_column: solution           # optional; copied to `reference`
+id_column: task_id                # optional; default is the row index
 limit: null                       # first N rows
-model: Qwen3.8-27B
+model: Bielik-11B-v3.0-Instruct
 base_url: https://llm.hpc.pcss.pl/v1
-concurrency: 32                   # requests in flight
+concurrency: 16                   # requests in flight
 temperature: null
 max_tokens: null
 chat_template_kwargs:
