@@ -95,6 +95,33 @@ Both modes also write available matching annotations to `human.jsonl`; evaluatio
 scores only those annotated prefixes. `--limit` works with `--human-only` too.
 Multiple source models can be supplied before the options; ids remain stable.
 
+## Generate traces
+
+Generate reasoning traces for any dataset from an OpenAI-compatible server, in the format
+`labeling label` reads:
+
+```bash
+uv run python -m generation configs/generate.yaml --run math500-qwen
+```
+
+In `configs/generate.yaml`, `dataset` is a Hugging Face dataset name (with `split`, and `subset`
+if it has several configs) or a local `.json` (list of objects) / `.jsonl` file.
+`question_column` names the question field; `answer_column` and `id_column` are optional (ids
+default to the row index). `prompt` may wrap the question in a template containing `{question}`,
+and `limit` keeps the first N rows. The API key is read as in labeling.
+
+Each question is one request, `concurrency` at a time. Results go to
+`data/new/<name>/traces.jsonl` with `id`, `problem`, `trace`, `model`, `finish_reason`,
+`reference` and `reward`. Thinking returned separately by the server is joined as
+`thinking</think>answer`. A trace cut off by `max_tokens` is kept with `finish_reason: length`.
+Failed questions give a nonzero exit status; repeat the command to retry only those. Only
+`concurrency` and `limit` may change when resuming.
+
+To label the result, set `input: data/new/<name>/traces.jsonl` in `configs/llm.yaml`.
+
+`reward` is null until a grader exists: add a `grade(row) -> float` function to
+`generation.run.GRADERS` and name it in the config's `grader`.
+
 ## Label with basal (optional)
 
 [`Remek/basal-2.0-4.5B`](https://huggingface.co/Remek/basal-2.0-4.5B) is a classifier: it

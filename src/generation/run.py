@@ -1,0 +1,183 @@
+"""Generate reasoning traces: one chat completion per dataset question, written resumably.
+
+Each run lives in `data/new/<name>/` with the config copy, git commit metadata and
+`traces.jsonl`, which `labeling label` reads directly.
+"""
+
+import asyncio
+from asyncio import sleep
+from itertools import islice
+import json
+from pathlib import Path
+
+from dotenv import load_dotenv
+from openai import APIConnectionError, APIStatusError, AsyncOpenAI
+from tqdm import tqdm
+import yaml
+
+from utils.api import api_key, backoff, is_retryable, redact_error
+from utils.runs import prepare_run
+
+DEFAULTS = dict(concurrency=32)
+MAX_ATTEMPTS = 5
+# Settings that may change between resumed runs of the same name.
+RESUME_KEYS = frozenset({'concurrency', 'limit'})
+# name -> grade(row) -> float, where row is the finished output row.
+GRADERS = {}
+
+
+def load_config(path):
+    config = yaml.safe_load(Path(path).read_text(encoding='utf-8'))
+    if not isinstance(config, dict):
+        raise ValueError('Config must be a YAML mapping')
+    for key in ('dataset', 'question_column', 'model'):
+        if not isinstance(config.get(key), str) or not config[key]:
+            raise ValueError(f'Config requires {key}')
+    for key in ('concurrency', 'limit'):
+        value = config.get(key, DEFAULTS.get(key))
+        if value is not None and (type(value) is not int or value < 1):
+            raise ValueError(f'{key} must be a positive integer')
+    if not _is_local(config['dataset']) and not config.get('split'):
+        raise ValueError('split is required for a Hugging Face dataset')
+    if config.get('prompt') is not None and '{question}' not in config['prompt']:
+        raise ValueError('prompt must contain {question}')
+    if config.get('grader') is not None and config['grader'] not in GRADERS:
+        raise ValueError(
+            f'Unknown grader {config["grader"]!r}; registered: {", ".join(GRADERS) or "none"}'
+        )
+    if not isinstance(config.get('chat_template_kwargs'), dict | None):
+        raise ValueError('chat_template_kwargs must be a mapping or null')
+    return config
+
+
+def _is_local(dataset):
+    return dataset.endswith(('.json', '.jsonl'))
+
+
+def load_dataset(name, subset, split):
+    # Imported lazily: datasets is slow to import and not needed for local files.
+    from datasets import load_dataset as hf_load_dataset
+
+    return hf_load_dataset(name, subset, split=split)
+
+
+def _read_rows(config):
+    dataset = config['dataset']
+    if not _is_local(dataset):
+        return load_dataset(dataset, config.get('subset'), config['split'])
+    text = Path(dataset).read_text(encoding='utf-8')
+    if dataset.endswith('.jsonl'):
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
+    return json.loads(text)
+
+
+def load_questions(config):
+    """Return `{id, problem, reference}` for the first `limit` rows of the dataset."""
+    questions, ids = [], set()
+    for index, row in enumerate(islice(_read_rows(config), config.get('limit'))):
+        try:
+            if not isinstance(row[config['question_column']], str):
+                raise ValueError('question must be a string')
+            id_column, answer_column = config.get('id_column'), config.get('answer_column')
+            question = {
+                'id': str(row[id_column]) if id_column else str(index),
+                'problem': row[config['question_column']],
+                'reference': row[answer_column] if answer_column else None,
+            }
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f'{config["dataset"]}, row {index}: missing column {exc}') from exc
+        if question['id'] in ids:
+            raise ValueError(f'{config["dataset"]}: duplicate id {question["id"]!r}')
+        ids.add(question['id'])
+        questions.append(question)
+    return questions
+
+
+def build_trace(message):
+    """Join separately returned thinking and the answer the way `splitting.py` expects."""
+    thinking = getattr(message, 'reasoning_content', None) or getattr(message, 'reasoning', None)
+    content = message.content or ''
+    if not thinking and not content:
+        raise ValueError('Empty response')
+    return f'{thinking}</think>{content}' if thinking else content
+
+
+async def _complete(client, config, prompt):
+    """Send one chat completion, retrying transient API errors."""
+    options = {k: config[k] for k in ('temperature', 'max_tokens') if config.get(k) is not None}
+    if config.get('chat_template_kwargs') is not None:
+        options['extra_body'] = {'chat_template_kwargs': config['chat_template_kwargs']}
+    for attempt in range(MAX_ATTEMPTS):
+        try:
+            return await client.chat.completions.create(
+                model=config['model'], messages=[{'role': 'user', 'content': prompt}], **options
+            )
+        except (APIStatusError, APIConnectionError) as exc:
+            if not is_retryable(exc) or attempt == MAX_ATTEMPTS - 1:
+                raise
+            await sleep(backoff(attempt))
+
+
+async def _generate(client, config, question):
+    prompt = question['problem']
+    if config.get('prompt') is not None:
+        prompt = config['prompt'].replace('{question}', prompt)
+    response = await _complete(client, config, prompt)
+    try:
+        choice = response.choices[0]
+        trace = build_trace(choice.message)
+    except (AttributeError, IndexError, TypeError) as exc:
+        raise ValueError('Empty response') from exc
+    row = {
+        'id': question['id'],
+        'problem': question['problem'],
+        'trace': trace,
+        'model': config['model'],
+        'finish_reason': choice.finish_reason,
+        'reference': question['reference'],
+        'reward': None,
+    }
+    if config.get('grader') is not None:
+        row['reward'] = GRADERS[config['grader']](row)
+    return row
+
+
+async def run(config_path, name):
+    """Generate all pending traces of a config; return 1 if any failed, else 0."""
+    load_dotenv()
+    config = load_config(config_path)
+    questions = load_questions(config)
+    output, completed = prepare_run(
+        config_path, config, name, root='data/new', filename='traces.jsonl', resume_keys=RESUME_KEYS
+    )
+    pending = [question for question in questions if question['id'] not in completed]
+    failed = []
+    base_url = config.get('base_url')
+    client = AsyncOpenAI(
+        base_url=base_url, api_key=api_key() or ('unused' if base_url else None), max_retries=0
+    )
+    iterator = iter(pending)
+    with (
+        output.open('a', encoding='utf-8') as stream,
+        tqdm(total=len(pending), unit='trace') as progress,
+    ):
+
+        async def worker():
+            for question in iterator:
+                try:
+                    row = await _generate(client, config, question)
+                    stream.write(json.dumps(row, ensure_ascii=False) + '\n')
+                    stream.flush()
+                except Exception as exc:
+                    failed.append(question['id'])
+                    tqdm.write(f'Failed {question["id"]}: {redact_error(exc)}')
+                finally:
+                    progress.update(1)
+
+        workers = min(config.get('concurrency', DEFAULTS['concurrency']), len(pending))
+        await asyncio.gather(*(worker() for _ in range(workers)))
+    print(
+        f'Succeeded: {len(pending) - len(failed)}; already completed: {len(completed)}; '
+        f'failed ids: {", ".join(failed) or "none"}'
+    )
+    return int(bool(failed))

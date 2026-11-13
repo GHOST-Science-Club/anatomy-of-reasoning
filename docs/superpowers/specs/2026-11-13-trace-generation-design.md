@@ -1,6 +1,6 @@
 # Reasoning trace generation
 
-Status: draft, awaiting approval. Nothing below is built yet.
+Status: implemented.
 
 ## Intent
 
