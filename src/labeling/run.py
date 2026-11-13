@@ -7,36 +7,23 @@ Each run lives in `runs/<name>/` with the config copy, git commit metadata and
 import asyncio
 from dataclasses import asdict
 import json
-import os
 from pathlib import Path
-import re
-import subprocess
 import time
 
 from dotenv import load_dotenv
 from tqdm import tqdm
 import yaml
 
+from utils.api import redact_error
+from utils.runs import prepare_run
+
 from .labelers import LABELS, REGISTRY
 from .splitting import process_response_to_sentences
 
 DEFAULTS = dict(batch_size=20, concurrency=16, traces_in_flight=2, response_format='json_schema')
 RESPONSE_FORMATS = ('json_schema', 'json_object')
-API_KEY_VARIABLES = ('OPENAI_API_KEY', 'LABELER_API_KEY')
-RUN_NAME_PATTERN = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*')
-REPO_ROOT = Path(__file__).resolve().parents[2]
 # Settings that may change between resumed runs of the same name.
 SCHEDULING_KEYS = frozenset({'concurrency', 'traces_in_flight'})
-
-
-def redact_error(error):
-    """Return the error text with API keys from the environment masked."""
-    text = str(error)
-    for key in API_KEY_VARIABLES:
-        value = os.getenv(key)
-        if value:
-            text = text.replace(value, '[redacted]')
-    return text
 
 
 def load_config(path):
@@ -93,63 +80,6 @@ def read_input(path):
     return records
 
 
-def _without_scheduling(config):
-    return {k: v for k, v in config.items() if k not in SCHEDULING_KEYS}
-
-
-def _create_run_folder(folder, config_path):
-    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=REPO_ROOT, text=True).strip()
-    folder.mkdir(parents=True)
-    (folder / 'config.yaml').write_bytes(Path(config_path).read_bytes())
-    (folder / 'meta.json').write_text(json.dumps({'commit': commit}) + '\n', encoding='utf-8')
-
-
-def _recover_completed(output):
-    """Return ids already in `output`, repairing a truncated final line.
-
-    An unparseable last line (an interrupted write) is cut off; an unparseable
-    earlier line is an error.
-    """
-    completed = set()
-    with output.open('rb+') as stream:
-        lines = stream.readlines()
-        offset = 0
-        for i, line in enumerate(lines):
-            try:
-                row = json.loads(line)
-            except (ValueError, UnicodeDecodeError):
-                if i != len(lines) - 1:
-                    raise ValueError(f'Invalid JSON in {output} at line {i + 1}') from None
-                stream.truncate(offset)
-                break
-            completed.add(row['id'])
-            offset += len(line)
-        else:
-            if lines and not lines[-1].endswith(b'\n'):
-                stream.seek(0, 2)
-                stream.write(b'\n')
-    return completed
-
-
-def prepare_run(config_path, config, name):
-    """Create or resume `runs/<name>`; return the output path and completed ids."""
-    if not RUN_NAME_PATTERN.fullmatch(name):
-        raise ValueError(
-            'Invalid run name; use a single folder name with letters, numbers, dots, '
-            'underscores or hyphens'
-        )
-    folder = Path('runs') / name
-    if folder.exists():
-        stored = yaml.safe_load((folder / 'config.yaml').read_text(encoding='utf-8'))
-        if _without_scheduling(config) != _without_scheduling(stored):
-            raise ValueError('Configuration differs from the saved config; start a new run')
-    else:
-        _create_run_folder(folder, config_path)
-    output = folder / 'labels.jsonl'
-    completed = _recover_completed(output) if output.exists() else set()
-    return output, completed
-
-
 async def _label_row(labeler, row):
     sentences = (
         row['sentences'] if 'sentences' in row else process_response_to_sentences(row['trace'])
@@ -171,7 +101,9 @@ async def run(config_path, name):
     load_dotenv()
     config = load_config(config_path)
     records = read_input(config['input'])
-    output, completed = prepare_run(config_path, config, name)
+    output, completed = prepare_run(
+        config_path, config, name, root='runs', filename='labels.jsonl', resume_keys=SCHEDULING_KEYS
+    )
     pending = [row for row in records if row['id'] not in completed]
     succeeded, failed = 0, []
     if not pending:

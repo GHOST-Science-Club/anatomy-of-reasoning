@@ -3,7 +3,9 @@
 import argparse
 import asyncio
 
-from .run import redact_error, run
+from utils.api import redact_error
+
+from .run import run
 
 
 def build_parser():

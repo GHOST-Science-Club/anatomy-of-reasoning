@@ -5,14 +5,14 @@ from asyncio import sleep
 from collections.abc import Callable
 from dataclasses import dataclass
 import json
-import os
 from pathlib import Path
-import random
 import re
 from typing import Protocol
 
 from httpx import AsyncClient, HTTPStatusError, TransportError
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
+
+from utils.api import api_key, backoff, is_retryable
 
 LABELS = ['Read', 'Analyze', 'Plan', 'Implement', 'Explore', 'Verify', 'Monitor', 'Answer']
 DEFAULT_GUIDEBOOK = 'ThinkARM/guidebook/sentence_guide.md'
@@ -66,10 +66,6 @@ def build_prompt(problem, context, batch_sentences, *, guidebook=None):
     return instructions.strip() + '\n\n' + fill_template('batch.md', values)
 
 
-def backoff(attempt):
-    return min(30, 2**attempt + random.random())
-
-
 def parse_predictions(content, count):
     """Parse a model response into `count` predictions ordered by sentence index.
 
@@ -120,13 +116,6 @@ def _build_response_format(mode):
     }
 
 
-def _is_retryable(exc):
-    """Connection errors, rate limits and server errors are worth retrying."""
-    if isinstance(exc, APIStatusError):
-        return exc.status_code == 429 or 500 <= exc.status_code < 600
-    return True
-
-
 class OpenAICompatLabeler:
     def __init__(self, config):
         self.guidebook = Path(config.get('guidebook', DEFAULT_GUIDEBOOK)).read_text(
@@ -136,7 +125,7 @@ class OpenAICompatLabeler:
         self.batch_size = config.get('batch_size', 20)
         self.semaphore = asyncio.Semaphore(config.get('concurrency', 16))
         base_url = config.get('base_url')
-        key = os.getenv('LABELER_API_KEY') or os.getenv('OPENAI_API_KEY')
+        key = api_key()
         self.client = AsyncOpenAI(
             base_url=base_url, api_key=key or ('unused' if base_url else None), max_retries=0
         )
@@ -173,7 +162,7 @@ class OpenAICompatLabeler:
                 if attempt == MAX_ATTEMPTS - 1:
                     raise
             except (APIStatusError, APIConnectionError) as exc:
-                if not _is_retryable(exc) or attempt == MAX_ATTEMPTS - 1:
+                if not is_retryable(exc) or attempt == MAX_ATTEMPTS - 1:
                     raise
                 await sleep(backoff(attempt))
 
