@@ -28,9 +28,12 @@ existing `reward` key of `traces.jsonl`, written during generation.
   left empty for proof problems, and the config points `answer_column` at it. Each answer is
   written as `\boxed{...}`, e.g. `\boxed{(2,3,5)}` or `\boxed{\frac{3^n-1}{2}}`; yes/no answers as
   `\boxed{Yes}` / `\boxed{No}`, because the models answer in English (on `data/traces.jsonl`
-  Bielik's final answers were `Yes` 7, `True` 2, `No` 1). The grader turns `\boxed{True}` /
-  `\boxed{False}` (also with `\text{}`, any case) into `\boxed{Yes}` / `\boxed{No}` on both sides
-  before parsing. `Tak` / `Nie` are not mapped.
+  Bielik's final answers were `Yes` 7, `True` 2, `No` 1, with `Tak` inside its reasoning). The
+  grader first mapped `\boxed{True}` / `\boxed{False}` to `\boxed{Yes}` / `\boxed{No}`. Then the
+  prompt was changed to ask for `\boxed{Yes}` / `\boxed{No}`; on 4 yes/no olympiad questions
+  Bielik wrote only `Yes` / `No` (no `True`, `False`, `Tak` or `Nie`, also inside the
+  reasoning), so the mapping was removed to keep the grader simple. A `\boxed{True}` answer now
+  scores 0.0.
 - math-verify 0.9.0 on Windows: with the default timeout every `parse` returns `[]`, because
   its Windows timeout starts a process with a nested function, which cannot be pickled. With
   the timeout disabled it works. On Linux the timeout uses `signal.alarm`, fine in the main

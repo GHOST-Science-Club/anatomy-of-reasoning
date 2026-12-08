@@ -122,9 +122,9 @@ To label the result, set `input: data/new/<name>/traces.jsonl` in `configs/label
 With `grader: math_verify`, `reward` is 1.0 when the final answer (the trace after the last
 `</think>`, usually its last `\boxed{}`) matches `reference`, 0.0 when it does not or there is
 none, and null when `reference` is empty (proof problems) or cannot be parsed. Write the answers
-in `answer_column` as `\boxed{...}`, with `\boxed{Yes}` / `\boxed{No}` for yes/no questions
-(models answer in English; `\boxed{True}` / `\boxed{False}` count as `Yes` / `No`). Without a
-grader `reward` is null. Other graders are `grade(row) -> float` functions added to
+in `answer_column` as `\boxed{...}`, with `\boxed{Yes}` / `\boxed{No}` for yes/no questions;
+the prompt in `configs/generate.yaml` asks the model for the same words, and an answer such as
+`\boxed{True}` scores 0.0. Without a grader `reward` is null. Other graders are `grade(row) -> float` functions added to
 `generation.run.GRADERS`.
 
 ## Label with basal (optional)

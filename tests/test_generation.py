@@ -453,20 +453,3 @@ def test_math_verify_grader_saves_reward_during_generation(setup):
     setup.handler[0] = two
     assert setup.run(grader='math_verify') == 0
     assert {row['id']: row['reward'] for row in traces()} == {'0': 1.0, '1': 0.0, '2': None}
-
-
-@pytest.mark.parametrize(
-    'trace,reference,reward',
-    [
-        (r'\boxed{True}', r'\boxed{Yes}', 1.0),
-        (r'\boxed{\text{True}}', r'\boxed{Yes}', 1.0),
-        (r'\boxed{False}', r'\boxed{No}', 1.0),
-        (r'\boxed{Yes}', r'\boxed{Yes}', 1.0),
-        (r'\boxed{Yes}', r'\boxed{True}', 1.0),
-        (r'\boxed{False}', r'\boxed{Yes}', 0.0),
-        (r'\boxed{True}', r'\boxed{No}', 0.0),
-        (r'\boxed{No}', r'\boxed{Yes}', 0.0),
-    ],
-)
-def test_math_verify_true_false_count_as_yes_no(trace, reference, reward):
-    assert grade(f'Odpowiedź: {trace}', reference) == reward
