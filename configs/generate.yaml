@@ -2,7 +2,7 @@ dataset: data/benchmarks/benchmark_om.jsonl   # HF dataset name, or a path endin
 subset: null                      # HF config name, if the dataset has several
 split: test                       # required for HF, ignored for local files
 question_column: task
-answer_column: solution           # optional; copied to `reference`
+answer_column: answer             # optional; copied to `reference` to be used for grading; \boxed{...} format
 id_column: task_id                # optional; default is the row index
 limit: null                       # first N rows
 model: Bielik-11B-v3.0-Instruct
@@ -12,5 +12,9 @@ temperature: null
 max_tokens: null
 chat_template_kwargs:
   enable_thinking: true
-prompt: null                      # optional template containing {question}
-grader: null                      # name in GRADERS; none registered yet
+# optional template containing {question}; asks for \boxed{} answers and Yes/No, which the grader expects
+prompt: |-
+  Rozwiąż zadanie matematyczne. Przedstaw swój tok rozumowania, a na samym końcu podaj ostateczną odpowiedź w formacie \boxed{wynik}. Jeśli odpowiedzią jest tak lub nie, napisz \boxed{Yes} albo \boxed{No}.
+
+  Zadanie: {question}
+grader: math_verify               # name in GRADERS, or null

@@ -405,3 +405,51 @@ def test_cli_exit_codes(setup, monkeypatch, capsys):
         main(['synthetic-secret.yaml', '--run', 'cli'])
     assert exc.value.code == 1
     assert 'synthetic-secret' not in capsys.readouterr().err
+
+
+def grade(trace, reference):
+    return m.math_verify_grade({'trace': trace, 'reference': reference})
+
+
+def test_math_verify_correct_boxed_answer_scores_one():
+    assert grade(r'Sprawdzamy... Odpowiedź: \boxed{(2,\ 3,\ 5)}', r'\boxed{(2,3,5)}') == 1.0
+
+
+def test_math_verify_wrong_answer_scores_zero():
+    assert grade(r'Odpowiedź: \boxed{(2,\ 3,\ 7)}', r'\boxed{(2,3,5)}') == 0.0
+
+
+def test_math_verify_trace_without_answer_scores_zero():
+    assert grade('Nie udało mi się rozwiązać tego zadania.', r'\boxed{(2,3,5)}') == 0.0
+
+
+@pytest.mark.parametrize('reference', [None, '', '  \n'])
+def test_math_verify_problem_without_reference_is_not_graded(reference):
+    assert grade(r'Odpowiedź: \boxed{2}', reference) is None
+
+
+def test_math_verify_unparsable_reference_is_not_graded():
+    assert grade(r'Odpowiedź: \boxed{2}', 'brak odpowiedzi') is None
+
+
+def test_math_verify_grades_only_the_answer_after_thinking():
+    reference = r'\boxed{(2,3,5)}'
+    assert grade(r'Może \boxed{(2,3,5)}?</think>Odpowiedź: \boxed{(2,3,7)}', reference) == 0.0
+    assert grade(r'Może \boxed{(2,3,5)}?</think>Nie wiem.', reference) == 0.0
+    assert grade(r'Może \boxed{(2,3,7)}?</think>Odpowiedź: \boxed{(2,3,5)}', reference) == 1.0
+
+
+def test_math_verify_grader_saves_reward_during_generation(setup):
+    rows = [
+        {'problem': 'Ile to 1+1?', 'answer': r'\boxed{2}'},
+        {'problem': 'Ile to 2+2?', 'answer': r'\boxed{4}'},
+        {'problem': 'Wykazać, że 2 > 1.', 'answer': None},
+    ]
+    Path('questions.json').write_text(json.dumps(rows))
+
+    async def two(**kw):
+        return response(message(r'Odpowiedź: \boxed{2}', reasoning_content='Liczę...'))
+
+    setup.handler[0] = two
+    assert setup.run(grader='math_verify') == 0
+    assert {row['id']: row['reward'] for row in traces()} == {'0': 1.0, '1': 0.0, '2': None}

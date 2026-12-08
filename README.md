@@ -119,8 +119,13 @@ Failed questions give a nonzero exit status; repeat the command to retry only th
 
 To label the result, set `input: data/new/<name>/traces.jsonl` in `configs/labeling/llm.yaml`.
 
-`reward` is null until a grader exists: add a `grade(row) -> float` function to
-`generation.run.GRADERS` and name it in the config's `grader`.
+With `grader: math_verify`, `reward` is 1.0 when the final answer (the trace after the last
+`</think>`, usually its last `\boxed{}`) matches `reference`, 0.0 when it does not or there is
+none, and null when `reference` is empty (proof problems) or cannot be parsed. Write the answers
+in `answer_column` as `\boxed{...}`, with `\boxed{Yes}` / `\boxed{No}` for yes/no questions;
+the prompt in `configs/generate.yaml` asks the model for the same words, and an answer such as
+`\boxed{True}` scores 0.0. Without a grader `reward` is null. Other graders are `grade(row) -> float` functions added to
+`generation.run.GRADERS`.
 
 ## Label with basal (optional)
 

@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 
 from dotenv import load_dotenv
+from math_verify import parse, verify
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from tqdm import tqdm
 import yaml
@@ -22,8 +23,27 @@ DEFAULTS = dict(concurrency=32)
 MAX_ATTEMPTS = 5
 # Settings that may change between resumed runs of the same name.
 RESUME_KEYS = frozenset({'concurrency', 'limit'})
+
+
+def math_verify_grade(row):
+    """1.0 if the trace's final answer matches `reference`; 0.0 if it doesn't; None without a
+    reference (proofs) or when parsing the reference fails."""
+    if not (row['reference'] or '').strip():
+        return None
+    # math-verify's own timeout is off (None). Its default (5 s) is broken on Windows: it runs
+    # parsing in a new process with a nested function that cannot be pickled, so every parse
+    # returns nothing and every reward would be null.
+
+    gold = parse(row['reference'], parsing_timeout=None)
+    if not gold:
+        return None
+    answer = row['trace'].rpartition('</think>')[2]
+    prediction = parse(answer, parsing_timeout=None)
+    return float(verify(gold, prediction, timeout_seconds=None))
+
+
 # name -> grade(row) -> float, where row is the finished output row.
-GRADERS = {}
+GRADERS = {'math_verify': math_verify_grade}
 
 
 def load_config(path):
