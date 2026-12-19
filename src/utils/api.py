@@ -5,7 +5,7 @@ import random
 
 from openai import APIStatusError
 
-API_KEY_VARIABLES = ('OPENAI_API_KEY', 'LABELER_API_KEY')
+API_KEY_VARIABLES = ('OPENAI_API_KEY', 'LABELER_API_KEY', 'JUDGE_API_KEY')
 
 
 def api_key():

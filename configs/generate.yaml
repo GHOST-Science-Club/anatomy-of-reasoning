@@ -1,8 +1,9 @@
-dataset: data/benchmarks/benchmark_om.jsonl   # HF dataset name, or a path ending in .json / .jsonl
+dataset: data/benchmark_om.jsonl   # HF dataset name, or a path ending in .json / .jsonl
 subset: null                      # HF config name, if the dataset has several
 split: test                       # required for HF, ignored for local files
 question_column: task
 answer_column: answer             # optional; copied to `reference` to be used for grading; \boxed{...} format
+solution_column: solution         # optional; full solution, copied to `solution` for the judge
 id_column: task_id                # optional; default is the row index
 limit: null                       # first N rows
 model: Bielik-11B-v3.0-Instruct
@@ -12,9 +13,17 @@ temperature: null
 max_tokens: null
 chat_template_kwargs:
   enable_thinking: true
-# optional template containing {question}; asks for \boxed{} answers and Yes/No, which the grader expects
+# optional template containing {question}; asks for \boxed{} answers and Yes/No, which
+# math_verify expects, except in proofs
 prompt: |-
-  Rozwiąż zadanie matematyczne. Przedstaw swój tok rozumowania, a na samym końcu podaj ostateczną odpowiedź w formacie \boxed{wynik}. Jeśli odpowiedzią jest tak lub nie, napisz \boxed{Yes} albo \boxed{No}.
+  Rozwiąż zadanie matematyczne. Przedstaw swój tok rozumowania, a jeśli zadanie wymaga podania wyniku, na samym końcu podaj ostateczną odpowiedź w formacie \boxed{wynik}. Jeśli odpowiedzią jest tak lub nie, napisz \boxed{Yes} albo \boxed{No}. Jeśli zadanie polega wyłącznie na przeprowadzeniu dowodu, nie używaj \boxed{}.
 
   Zadanie: {question}
-grader: math_verify               # name in GRADERS, or null
+grader: math_verify_or_judge      # name in GRADERS, or null
+judge:                            # required by math_verify_or_judge; its key is JUDGE_API_KEY
+  model: your-judge-model         # set a model stronger than the generator
+  base_url: https://api.openai.com/v1
+  temperature: null
+  max_tokens: null
+  reasoning_effort: null         # e.g. high or max, if the model supports it
+  chat_template_kwargs: null
