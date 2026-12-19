@@ -20,7 +20,7 @@ What to grade:
 - If the problem asks for a result (a number, all solutions, a yes/no decision), the final result must be correct and justified. Check it against the reference solution; an equivalent form is fine. A correct result does not make up for faulty reasoning.
 - If the problem asks for both a result and a proof, check both.
 
-Accept any valid method. The reference solution shows one way and the expected result; a solution may differ from it completely and still be correct. Well-known theorems may be cited without proof if their assumptions hold and they are not just the statement to be proved.
+Accept any valid method. The reference solution shows one way and the expected result; a solution may differ from it completely and still be correct. Well-known theorems may be cited without proof if their assumptions hold and they are not just the statement to be proved. Routine facts that a reader can check in a line or two, by a direct computation or an obvious induction, may also be stated without proof, unless they are the main point of the problem.
 
 Reject the solution if it:
 

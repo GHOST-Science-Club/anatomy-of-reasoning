@@ -82,6 +82,7 @@ The prompt is in English and tells the judge to:
 
 - grade the final solution; a mistake the author later corrects or abandons does not count;
 - accept any valid method; the reference shows one way and the expected result;
+- accept routine facts stated without proof, unless they are the main point of the problem;
 - reject gaps in essential steps, claims without justification, checking only examples or special
   cases, and assuming what is to be proved;
 - reject when unsure;
