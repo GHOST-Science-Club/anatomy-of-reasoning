@@ -10,7 +10,10 @@ from .labelers import LABELS
 
 def _read(path):
     rows = {}
-    for line in Path(path).read_text(encoding='utf-8').splitlines():
+    # split('\n'), not splitlines(): that also splits at characters such as U+2028 in the text.
+    for line in Path(path).read_text(encoding='utf-8').split('\n'):
+        if not line.strip():
+            continue
         row = json.loads(line)
         if row['id'] in rows:
             raise ValueError(f'Duplicate id {row["id"]!r} in {path}')

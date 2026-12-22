@@ -257,3 +257,15 @@ def test_cli_startup_errors_redact_keys(setup, monkeypatch, capsys):
     assert exc.value.code == 1
     captured = capsys.readouterr()
     assert 'synthetic-startup-secret' not in captured.out + captured.err
+
+
+def test_read_input_keeps_unicode_line_separators_inside_text(tmp_path):
+    path = tmp_path / 'traces.jsonl'
+    rows = [
+        {'id': 'a', 'problem': 'p', 'trace': 'one\u2028two.'},
+        {'id': 'b', 'problem': 'p', 'trace': 'x.'},
+    ]
+    path.write_text(
+        ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows), encoding='utf-8'
+    )
+    assert [r['trace'] for r in m.read_input(path)] == ['one\u2028two.', 'x.']

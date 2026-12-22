@@ -87,7 +87,8 @@ def _read_rows(config):
         return load_dataset(dataset, config.get('subset'), config['split'])
     text = Path(dataset).read_text(encoding='utf-8')
     if dataset.endswith('.jsonl'):
-        return [json.loads(line) for line in text.splitlines() if line.strip()]
+        # split('\n'), not splitlines(): that also splits at characters such as U+2028.
+        return [json.loads(line) for line in text.split('\n') if line.strip()]
     return json.loads(text)
 
 

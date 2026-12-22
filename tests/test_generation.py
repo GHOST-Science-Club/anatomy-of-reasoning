@@ -453,3 +453,12 @@ def test_math_verify_grader_saves_reward_during_generation(setup):
     setup.handler[0] = two
     assert setup.run(grader='math_verify') == 0
     assert {row['id']: row['reward'] for row in traces()} == {'0': 1.0, '1': 0.0, '2': None}
+
+
+def test_jsonl_question_with_unicode_line_separator(setup):
+    rows = [ROWS[0] | {'problem': 'a\u2028b'}] + ROWS[1:]
+    Path('questions.jsonl').write_text(
+        ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows), encoding='utf-8'
+    )
+    questions = m.load_questions(setup.config | {'dataset': 'questions.jsonl'})
+    assert len(questions) == len(rows) and questions[0]['problem'] == 'a\u2028b'

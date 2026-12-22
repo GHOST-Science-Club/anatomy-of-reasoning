@@ -74,3 +74,12 @@ def test_missing_index_excludes_whole_trace(tmp_path, capsys):
     assert result['traces'] == result['sentences'] == 0
     assert result['accuracy'] is None and result['kappa'] is None
     assert 'index 1' in capsys.readouterr().out
+
+
+def test_unicode_line_separator_inside_text_is_not_a_line_break(tmp_path):
+    rows = [record('t', ['Read', 'Plan'], texts=['a\u2028b', 'c'])]
+    path = tmp_path / 'rows.jsonl'
+    path.write_text(
+        ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows), encoding='utf-8'
+    )
+    assert evaluate(path, path)['accuracy'] == 1.0

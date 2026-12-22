@@ -67,7 +67,10 @@ def _validate_row(row):
 def read_input(path):
     """Read and validate the JSONL input, rejecting duplicate ids."""
     records, ids = [], set()
-    for number, line in enumerate(Path(path).read_text(encoding='utf-8').splitlines(), 1):
+    # split('\n'), not splitlines(): that also splits at characters such as U+2028 in the text.
+    for number, line in enumerate(Path(path).read_text(encoding='utf-8').split('\n'), 1):
+        if not line.strip():
+            continue
         try:
             row = json.loads(line)
             _validate_row(row)
