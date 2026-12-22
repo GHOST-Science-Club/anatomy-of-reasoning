@@ -1,6 +1,7 @@
 """Convert ThinkARM raw traces and human labels into the JSONL formats used by `labeling`.
 
-Writes `traces.jsonl` (labeling input) and `human.jsonl` (evaluation reference).
+Writes `traces.jsonl` (labeling input) and `human.jsonl` (evaluation reference), or with
+`--auto-labels` one `<model>.jsonl` of ThinkARM's automatic labels per model (analysis input).
 """
 
 import argparse
@@ -31,6 +32,11 @@ def build_parser():
         action='store_true',
         help='export only human-annotated sentence prefixes for evaluation',
     )
+    parser.add_argument(
+        '--auto-labels',
+        action='store_true',
+        help='export the automatic labels of full traces (data/label) to <out>/<model>.jsonl',
+    )
     return parser
 
 
@@ -40,9 +46,47 @@ def write_jsonl(path, rows):
     )
 
 
+def export_auto_labels(models, out, limit):
+    """Write `<out>/<model>.jsonl` with ThinkARM's automatic labels, in the `human.jsonl` format.
+
+    Like the paper, unfinished traces of models with visible thinking (no thinking or no
+    answer part) are skipped.
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    for model in models:
+        files = sorted(
+            Path(f'ThinkARM/data/label/{model}').glob('*.json'), key=lambda p: int(p.stem)
+        )
+        if not files:
+            raise SystemExit(f'No automatic labels found for {model}')
+        traces = [(f'{model}-{f.stem}', json.loads(f.read_text(encoding='utf-8'))) for f in files]
+        types = [{s['sentence-type'] for s in sentences} for _, sentences in traces]
+        thinks = any('think' in t for t in types)
+        rows = [
+            {
+                'id': trace_id,
+                'sentences': [
+                    {'index': index, 'text': s['sentence'], 'label': s['sentence-category']}
+                    for index, s in enumerate(sentences)
+                ],
+            }
+            for (trace_id, sentences), t in zip(traces, types, strict=True)
+            if not thinks or {'think', 'answer'} <= t
+        ][:limit]
+        write_jsonl(out / f'{model}.jsonl', rows)
+        skipped = len(traces) - len(rows) if limit is None else 0
+        note = f' (skipped {skipped} unfinished)' if skipped else ''
+        print(f'Wrote {len(rows)} labeled traces to {out / f"{model}.jsonl"}{note}')
+
+
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.auto_labels:
+        if args.human_only:
+            parser.error('--auto-labels and --human-only cannot be combined')
+        export_auto_labels(args.models, args.out, args.limit)
+        return
     traces, human = [], []
     for model in args.models:
         raw = json.loads(Path(f'ThinkARM/data/raw/{model}.json').read_text(encoding='utf-8'))

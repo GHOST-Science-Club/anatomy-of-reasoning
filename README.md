@@ -162,6 +162,38 @@ judged without its surrounding context. The server reads the shared state once p
 stores every label's probability in `probs`. The run prints the labeling time per trace and per
 sentence for comparison with an LLM run on the same traces.
 
+## Analyze episodes (Tables 2 and 3 of ThinkARM)
+
+Both commands take labeled traces, one JSONL file per model (`runs/<name>/labels.jsonl` or
+the `human.jsonl` format); the model name is the file name, or the run folder for
+`labels.jsonl`. To reproduce the paper, export ThinkARM's automatic labels of full traces
+(unfinished traces of reasoning models are skipped, as in the paper):
+
+```bash
+uv run python scripts/convert_thinkarm.py deepseekR1 gpt4o --auto-labels --out data/thinkarm_labels
+```
+
+`coverage` (Table 2) prints each model's mean tokens per episode (GPT-4 tokenizer,
+`cl100k_base`) and their share of all its tokens, and writes `table2.csv`, `per_trace.csv`
+(one row per trace, with block transition counts) and `transitions_<model>.csv`
+(P(next block | current block)) to `--out` (default `results/coverage`):
+
+```bash
+uv run python -m analysis coverage data/thinkarm_labels/deepseekR1.jsonl data/thinkarm_labels/gpt4o.jsonl
+```
+
+`patterns` (right half of Table 3) ranks episode n-grams of 2-3 blocks by the mutual
+information between their presence in a trace and the trace's group, and writes `table3.csv`
+to `--out` (default `results/patterns`):
+
+```bash
+uv run python -m analysis patterns --reasoning data/thinkarm_labels/deepseekR1.jsonl \
+  --nonreasoning data/thinkarm_labels/gpt4o.jsonl
+```
+
+With the paper's models, Table 2 matches to the digit (a few token counts differ by one
+because of the paper's rounding); Table 3 is close but not exact, as is the authors' own code.
+
 ## Development
 
 Run offline tests with `uv run pytest`.

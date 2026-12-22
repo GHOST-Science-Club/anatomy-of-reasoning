@@ -125,3 +125,43 @@ def test_missing_raw_source_does_not_write_partial_output(tmp_path, monkeypatch)
     with pytest.raises(FileNotFoundError):
         module.main(['m1', 'missing', '--out', 'out'])
     assert not Path('out').exists()
+
+
+def label_fixture(root, model, traces):
+    folder = root / 'ThinkARM/data/label' / model
+    folder.mkdir(parents=True)
+    for number, types in traces.items():
+        (folder / f'{number}.json').write_text(
+            json.dumps(
+                [
+                    {
+                        'index': i,
+                        'sentence': f'S{number}.{i}',
+                        'sentence-type': t,
+                        'sentence-category': 'Read',
+                    }
+                    for i, t in enumerate(types, 1)
+                ]
+            )
+        )
+
+
+def test_auto_labels_write_one_file_per_model_and_skip_unfinished(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    label_fixture(tmp_path, 'r1', {2: ['think', 'answer'], 10: ['think', 'answer'], 3: ['think']})
+    label_fixture(tmp_path, 'closed', {1: ['answer'], 2: ['answer']})
+    module.main(['r1', 'closed', '--auto-labels', '--out', 'labels'])
+    r1 = read_output('labels', 'r1')
+    assert [row['id'] for row in r1] == ['r1-2', 'r1-10']
+    assert r1[0]['sentences'] == [
+        {'index': 0, 'text': 'S2.1', 'label': 'Read'},
+        {'index': 1, 'text': 'S2.2', 'label': 'Read'},
+    ]
+    assert [row['id'] for row in read_output('labels', 'closed')] == ['closed-1', 'closed-2']
+    assert 'skipped 1 unfinished' in capsys.readouterr().out
+
+
+def test_auto_labels_cannot_be_combined_with_human_only():
+    with pytest.raises(SystemExit) as exc:
+        module.main(['m1', '--auto-labels', '--human-only', '--out', 'out'])
+    assert exc.value.code == 2
