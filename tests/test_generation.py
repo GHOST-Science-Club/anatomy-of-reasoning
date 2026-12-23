@@ -42,6 +42,7 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(m, 'load_dotenv', lambda: None)
     monkeypatch.delenv('OPENAI_API_KEY', raising=False)
     monkeypatch.delenv('LABELER_API_KEY', raising=False)
+    monkeypatch.delenv('JUDGE_API_KEY', raising=False)
     Path('questions.json').write_text(json.dumps(ROWS))
     config = {
         'dataset': 'questions.json',
@@ -51,7 +52,7 @@ def setup(tmp_path, monkeypatch):
         'base_url': 'http://localhost:4000/v1',
         'concurrency': 2,
     }
-    calls, sleeps = [], []
+    calls, sleeps, clients = [], [], []
 
     async def default(**kw):
         return response(message('answer'))
@@ -63,16 +64,22 @@ def setup(tmp_path, monkeypatch):
         await asyncio.sleep(0)
         return await handler[0](**kw)
 
+    async def parse(**kw):
+        # Like the SDK: the reply is parsed into the Pydantic model given as response_format.
+        completion = await create(**kw)
+        msg = completion.choices[0].message
+        msg.parsed = kw['response_format'].model_validate_json(msg.content) if msg.content else None
+        return completion
+
     async def sleep(delay):
         sleeps.append(delay)
 
-    monkeypatch.setattr(
-        m,
-        'AsyncOpenAI',
-        lambda **kw: SimpleNamespace(
-            chat=SimpleNamespace(completions=SimpleNamespace(create=create))
-        ),
-    )
+    def client(**kw):
+        clients.append(kw)
+        completions = SimpleNamespace(create=create, parse=parse)
+        return SimpleNamespace(chat=SimpleNamespace(completions=completions))
+
+    monkeypatch.setattr(m, 'AsyncOpenAI', client)
     monkeypatch.setattr(m, 'sleep', sleep)
 
     def run(name='trial', **changes):
@@ -84,8 +91,50 @@ def setup(tmp_path, monkeypatch):
         return [kw['messages'][0]['content'] for kw in calls]
 
     return SimpleNamespace(
-        config=config, calls=calls, sleeps=sleeps, handler=handler, run=run, sent=sent
+        config=config,
+        calls=calls,
+        sleeps=sleeps,
+        clients=clients,
+        handler=handler,
+        run=run,
+        sent=sent,
     )
+
+
+JUDGE = {'model': 'judge-model', 'base_url': 'http://judge/v1'}
+MIXED = [
+    {'problem': 'Ile to 1+1?', 'answer': r'\boxed{2}', 'solution': 'Dodajemy.'},
+    {'problem': 'Wykazać, że 2 > 1.', 'answer': '', 'solution': 'Bo 2 - 1 > 0.'},
+]
+
+
+@pytest.fixture
+def judged(setup, monkeypatch):
+    """`run()` generates MIXED; `verdicts` are the judge's replies in order, the last repeating."""
+    monkeypatch.setenv('JUDGE_API_KEY', 'judge-secret')
+    Path('questions.json').write_text(json.dumps(MIXED))
+    setup.config.update(solution_column='solution', grader='math_verify_or_judge', judge=JUDGE)
+    setup.trace = message(r'Dowód. \boxed{2}', reasoning_content='Myślę.')
+    setup.verdicts = ['{"reason": "ok", "correct": true}']
+
+    async def reply(**kw):
+        if kw['model'] != 'judge-model':
+            return response(setup.trace)
+        verdict = setup.verdicts.pop(0) if len(setup.verdicts) > 1 else setup.verdicts[0]
+        if isinstance(verdict, Exception):
+            raise verdict
+        return response(message(verdict))
+
+    setup.handler[0] = reply
+    setup.judge_calls = lambda: [kw for kw in setup.calls if kw['model'] == 'judge-model']
+    return setup
+
+
+def test_jsonl_question_with_a_line_separator_is_loaded_unchanged(setup):
+    row = {'problem': 'a\u2028b', 'answer': '1', 'uid': 'x'}
+    Path('q.jsonl').write_text(json.dumps(row, ensure_ascii=False) + '\n', encoding='utf-8')
+    questions = m.load_questions(setup.config | {'dataset': 'q.jsonl'})
+    assert questions[0]['problem'] == 'a\u2028b'
 
 
 def test_json_and_jsonl_files_give_the_same_questions(setup):
@@ -93,7 +142,12 @@ def test_json_and_jsonl_files_give_the_same_questions(setup):
     from_json = m.load_questions(setup.config)
     from_jsonl = m.load_questions(setup.config | {'dataset': 'questions.jsonl'})
     assert from_json == from_jsonl
-    assert from_json[1] == {'id': '1', 'problem': 'What is 2+2?', 'reference': '4'}
+    assert from_json[1] == {
+        'id': '1',
+        'problem': 'What is 2+2?',
+        'reference': '4',
+        'solution': None,
+    }
 
 
 def test_hf_dataset_uses_name_subset_split_and_limit(setup, monkeypatch):
@@ -113,7 +167,12 @@ def test_hf_dataset_uses_name_subset_split_and_limit(setup, monkeypatch):
 def test_id_column_and_missing_answer_column(setup):
     config = setup.config | {'id_column': 'uid'}
     del config['answer_column']
-    assert m.load_questions(config)[2] == {'id': 'c', 'problem': 'What is 3+3?', 'reference': None}
+    assert m.load_questions(config)[2] == {
+        'id': 'c',
+        'problem': 'What is 3+3?',
+        'reference': None,
+        'solution': None,
+    }
 
 
 @pytest.mark.parametrize(
@@ -124,8 +183,16 @@ def test_id_column_and_missing_answer_column(setup):
         ([{'problem': 'Q'}], {}),
         ([{'problem': 'Q', 'answer': 'A', 'uid': 1}] * 2, {'id_column': 'uid'}),
         ([{'problem': 'Q', 'answer': 'A'}], {'id_column': 'uid'}),
+        ([{'problem': 'Q', 'answer': 'A'}], {'solution_column': 'proof'}),
     ],
-    ids=['no-question', 'non-string-question', 'no-answer', 'duplicate-ids', 'no-id'],
+    ids=[
+        'no-question',
+        'non-string-question',
+        'no-answer',
+        'duplicate-ids',
+        'no-id',
+        'no-solution',
+    ],
 )
 def test_bad_dataset_fails_before_any_request(setup, rows, changes):
     Path('questions.json').write_text(json.dumps(rows))
@@ -212,7 +279,9 @@ def test_output_row_and_run_folder(setup):
             'model': 'test-model',
             'finish_reason': 'stop',
             'reference': '2',
+            'solution': None,
             'reward': None,
+            'reward_reason': None,
         }
     ]
     assert (folder / 'config.yaml').read_bytes() == Path('config.yaml').read_bytes()
@@ -328,9 +397,9 @@ def test_concurrency_limits_requests_in_flight(setup):
 def test_grader_receives_finished_row_and_sets_reward(setup, monkeypatch):
     graded = []
 
-    def exact(row):
+    async def exact(row, judge):
         graded.append(dict(row))
-        return float(row['trace'] == row['reference'])
+        return float(row['trace'] == row['reference']), 'compared'
 
     async def two(**kw):
         return response(message('2'))
@@ -341,15 +410,29 @@ def test_grader_receives_finished_row_and_sets_reward(setup, monkeypatch):
     assert {row['id']: row['reward'] for row in traces()} == {'0': 1.0, '1': 0.0}
     assert sorted(row['id'] for row in graded) == ['0', '1']
     assert graded[0]['reward'] is None
+    assert {row['reward_reason'] for row in traces()} == {'compared'}
 
 
-def test_failing_grader_fails_the_question(setup, monkeypatch):
-    def broken(row):
-        raise RuntimeError('cannot parse')
+def test_failed_grading_keeps_the_trace(setup, monkeypatch, capsys):
+    async def broken(row, judge):
+        raise RuntimeError('cannot grade')
 
     monkeypatch.setitem(m.GRADERS, 'broken', broken)
     assert setup.run(limit=1, grader='broken') == 1
-    assert traces() == []
+    [row] = traces()
+    assert (row['trace'], row['reward'], row['reward_reason']) == ('answer', None, None)
+    out = capsys.readouterr().out
+    assert 'Grading failed 0: cannot grade' in out
+    assert 'generation.grade' in out
+    setup.calls.clear()
+    assert setup.run(limit=1, grader='broken') == 0
+    assert setup.calls == []
+
+
+def test_solution_column_is_saved(setup):
+    Path('questions.json').write_text(json.dumps([{'problem': 'Q', 'answer': '', 'proof': 'P'}]))
+    assert setup.run(solution_column='proof') == 0
+    assert traces()[0]['solution'] == 'P'
 
 
 def test_errors_do_not_expose_the_api_key(setup, monkeypatch, capsys):
@@ -453,3 +536,212 @@ def test_math_verify_grader_saves_reward_during_generation(setup):
     setup.handler[0] = two
     assert setup.run(grader='math_verify') == 0
     assert {row['id']: row['reward'] for row in traces()} == {'0': 1.0, '1': 0.0, '2': None}
+
+
+def test_mixed_dataset_uses_math_verify_and_the_judge(judged):
+    assert judged.run() == 0
+    rows = {row['id']: row for row in traces()}
+    assert (rows['0']['reward'], rows['0']['reward_reason']) == (1.0, None)
+    assert (rows['1']['reward'], rows['1']['reward_reason']) == (1.0, 'ok')
+    assert rows['1']['solution'] == 'Bo 2 - 1 > 0.'
+    [call] = judged.judge_calls()
+    assert call['response_format'] is m.Verdict
+    prompt = call['messages'][0]['content']
+    assert all(text in prompt for text in ('Wykazać, że 2 > 1.', 'Bo 2 - 1 > 0.', 'Dowód.'))
+    assert 'Myślę.' not in prompt
+
+
+def test_then_judge_scores_a_wrong_answer_zero_without_the_judge(judged):
+    judged.trace = message(r'Dowód. \boxed{3}', reasoning_content='Myślę.')
+    assert judged.run(grader='math_verify_then_judge') == 0
+    rows = {row['id']: row for row in traces()}
+    assert rows['0']['reward'] == 0.0
+    assert (rows['1']['reward'], rows['1']['reward_reason']) == (1.0, 'ok')
+    [call] = judged.judge_calls()
+    assert 'Wykazać, że 2 > 1.' in call['messages'][0]['content']
+
+
+def test_then_judge_sends_a_right_answer_to_the_judge(judged):
+    judged.verdicts = ['{"reason": "guessed", "correct": false}']
+    assert judged.run(grader='math_verify_then_judge') == 0
+    rows = {row['id']: row for row in traces()}
+    assert (rows['0']['reward'], rows['0']['reward_reason']) == (0.0, 'guessed')
+    assert len(judged.judge_calls()) == 2
+
+
+def test_then_judge_keeps_math_verify_without_a_solution(judged):
+    Path('questions.json').write_text(json.dumps([MIXED[0] | {'solution': ''}]))
+    assert judged.run(grader='math_verify_then_judge') == 0
+    assert traces()[0]['reward'] == 1.0
+    assert judged.judge_calls() == []
+
+
+def test_then_judge_requires_a_judge_section(judged):
+    with pytest.raises(ValueError, match='judge section'):
+        judged.run(grader='math_verify_then_judge', judge=None)
+    assert not judged.calls
+
+
+def test_judge_has_its_own_server_and_key(judged, monkeypatch):
+    monkeypatch.setenv('LABELER_API_KEY', 'generator-secret')
+    assert judged.run() == 0
+    keys = {client['base_url']: client['api_key'] for client in judged.clients}
+    assert keys == {
+        'http://localhost:4000/v1': 'generator-secret',
+        'http://judge/v1': 'judge-secret',
+    }
+
+
+def test_rejected_proof_scores_zero(judged):
+    judged.verdicts = ['{"reason": "gap", "correct": false}']
+    assert judged.run() == 0
+    assert {row['id']: row['reward'] for row in traces()} == {'0': 1.0, '1': 0.0}
+
+
+def test_trace_without_think_tag_is_judged_whole(judged):
+    judged.trace = message('Cały tok rozumowania.')
+    assert judged.run() == 0
+    assert 'Cały tok rozumowania.' in judged.judge_calls()[0]['messages'][0]['content']
+
+
+def test_empty_solution_scores_zero_without_a_request(judged):
+    judged.trace = message('', reasoning_content='Myślę.')
+    assert judged.run() == 0
+    assert {row['reward'] for row in traces()} == {0.0}
+    assert judged.judge_calls() == []
+
+
+def test_problem_without_answer_and_solution_is_not_graded(judged):
+    Path('questions.json').write_text(json.dumps([MIXED[1] | {'solution': ' '}]))
+    assert judged.run() == 0
+    assert traces()[0]['reward'] is None
+    assert judged.judge_calls() == []
+
+
+def test_inserted_text_stays_literal(judged):
+    rows = [{'problem': r'Wykazać {solution} \frac{1}{2}', 'answer': '', 'solution': 'WZOR'}]
+    Path('questions.json').write_text(json.dumps(rows))
+    assert judged.run() == 0
+    prompt = judged.judge_calls()[0]['messages'][0]['content']
+    assert r'Wykazać {solution} \frac{1}{2}' in prompt
+    assert prompt.count('WZOR') == 1
+
+
+@pytest.mark.parametrize(
+    'bad',
+    [
+        'not json',
+        '[]',
+        '{"correct": true}',
+        r'{"reason": "\ud835", "correct": true}',
+        None,
+    ],
+    ids=str,
+)
+def test_invalid_verdict_is_retried(judged, bad):
+    judged.verdicts = [bad, '{"reason": "ok", "correct": false}']
+    assert judged.run() == 0
+    assert len(judged.judge_calls()) == 2
+    assert {row['id']: row['reward'] for row in traces()}['1'] == 0.0
+
+
+@pytest.mark.parametrize(
+    'bad',
+    [
+        {'finish_reason': 'length', 'message': {'role': 'assistant', 'content': '{"rea'}},
+        {'finish_reason': 'content_filter', 'message': {'role': 'assistant', 'content': None}},
+        {'finish_reason': 'stop', 'message': {'role': 'assistant', 'refusal': 'No.'}},
+    ],
+    ids=['truncated', 'filtered', 'refused'],
+)
+def test_judge_with_the_real_sdk(monkeypatch, bad):
+    good = {'role': 'assistant', 'content': '{"reason": "ok", "correct": true}'}
+    choices = [bad, {'finish_reason': 'stop', 'message': good}]
+    requests = []
+
+    def server(request):
+        requests.append(json.loads(request.content))
+        choice = {'index': 0} | choices[len(requests) - 1]
+        body = {'id': 'x', 'object': 'chat.completion', 'created': 0, 'model': 'j'}
+        return httpx.Response(200, json=body | {'choices': [choice]})
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(server))
+    monkeypatch.setenv('JUDGE_API_KEY', 'judge-secret')
+    monkeypatch.setattr(
+        m, 'AsyncOpenAI', lambda **kw: openai.AsyncOpenAI(http_client=http_client, **kw)
+    )
+    assert asyncio.run(m.Judge(JUDGE).grade('P', 'S', 'A')) == (1.0, 'ok')
+    assert len(requests) == 2
+    sent = requests[0]['response_format']
+    schema = sent['json_schema']['schema']
+    assert sent['type'] == 'json_schema' and sent['json_schema']['strict'] is True
+    assert list(schema['properties']) == schema['required'] == ['reason', 'correct']
+    assert schema['additionalProperties'] is False
+
+
+def test_five_invalid_verdicts_fail_the_grading(judged, capsys):
+    judged.verdicts = ['not json']
+    assert judged.run() == 1
+    assert len(judged.judge_calls()) == 5
+    assert {row['id']: row['reward'] for row in traces()} == {'0': 1.0, '1': None}
+    assert 'Grading failed 1' in capsys.readouterr().out
+
+
+def test_rejected_judge_key_keeps_traces_and_is_not_retried(judged):
+    judged.verdicts = [api_error(401)]
+    assert judged.run() == 1
+    assert len(judged.judge_calls()) == 1
+    assert len(traces()) == 2
+
+
+def test_judge_key_is_masked_in_errors(judged, capsys):
+    judged.verdicts = [RuntimeError('rejected judge-secret')]
+    assert judged.run() == 1
+    out = capsys.readouterr().out
+    assert 'rejected' in out and 'judge-secret' not in out
+
+
+@pytest.mark.parametrize(
+    'changes',
+    [
+        {'judge': None},
+        {'judge': {'base_url': 'http://judge/v1'}},
+        {'judge': {'model': 'judge-model'}},
+        {'judge': JUDGE | {'base_url': ''}},
+        {'judge': JUDGE | {'chat_template_kwargs': 'yes'}},
+        {'solution_column': None},
+    ],
+    ids=str,
+)
+def test_invalid_judge_config(judged, changes):
+    with pytest.raises(ValueError):
+        judged.run(**changes)
+    assert not judged.calls and not Path('data').exists()
+
+
+def test_missing_judge_key_fails_before_any_request(judged, monkeypatch):
+    monkeypatch.delenv('JUDGE_API_KEY')
+    monkeypatch.setenv('OPENAI_API_KEY', 'other-secret')
+    with pytest.raises(ValueError, match='JUDGE_API_KEY'):
+        judged.run()
+    assert not judged.calls and not Path('data').exists()
+
+
+def test_judge_options(judged):
+    judge = JUDGE | {
+        'temperature': 0,
+        'max_tokens': 50,
+        'reasoning_effort': 'max',
+        'chat_template_kwargs': {'enable_thinking': True},
+    }
+    assert judged.run(judge=judge) == 0
+    [call] = judged.judge_calls()
+    del call['messages']
+    assert call == {
+        'model': 'judge-model',
+        'response_format': m.Verdict,
+        'temperature': 0,
+        'max_tokens': 50,
+        'reasoning_effort': 'max',
+        'extra_body': {'chat_template_kwargs': {'enable_thinking': True}},
+    }
