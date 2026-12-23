@@ -133,6 +133,11 @@ judge compares the answer with `solution` and explains its 1.0 or 0.0 in `reward
 `solution_column`, the `judge` section (its server must support JSON schema output) and
 `JUDGE_API_KEY`.
 
+`grader: math_verify_then_judge` needs the same settings. A final answer that math-verify rejects
+scores 0.0 without asking the judge; every other row, including a matching answer, goes to the
+judge, so a right answer reached by a wrong argument (or a guessed Yes/No) still scores 0.0. Rows
+with a matching answer but no `solution` keep math-verify's 1.0.
+
 ## Grade existing traces
 
 To grade existing traces, or retry failed grading, set `input` in `configs/grade.yaml` and run:

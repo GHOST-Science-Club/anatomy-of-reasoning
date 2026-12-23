@@ -7,7 +7,7 @@ solution_key: reference           # full gold solution, for the judge; default: 
 grader: math_verify_or_judge      # name in GRADERS
 regrade: false                    # true: also grade rows that already have a reward
 concurrency: 16                   # requests in flight
-judge:                            # required by math_verify_or_judge; its key is JUDGE_API_KEY
+judge:                            # required by math_verify_*_judge; its key is JUDGE_API_KEY
   model: your-judge-model         # set a model stronger than the generator
   base_url: https://api.openai.com/v1
   temperature: null

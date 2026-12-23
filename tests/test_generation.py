@@ -551,6 +551,37 @@ def test_mixed_dataset_uses_math_verify_and_the_judge(judged):
     assert 'Myślę.' not in prompt
 
 
+def test_then_judge_scores_a_wrong_answer_zero_without_the_judge(judged):
+    judged.trace = message(r'Dowód. \boxed{3}', reasoning_content='Myślę.')
+    assert judged.run(grader='math_verify_then_judge') == 0
+    rows = {row['id']: row for row in traces()}
+    assert rows['0']['reward'] == 0.0
+    assert (rows['1']['reward'], rows['1']['reward_reason']) == (1.0, 'ok')
+    [call] = judged.judge_calls()
+    assert 'Wykazać, że 2 > 1.' in call['messages'][0]['content']
+
+
+def test_then_judge_sends_a_right_answer_to_the_judge(judged):
+    judged.verdicts = ['{"reason": "guessed", "correct": false}']
+    assert judged.run(grader='math_verify_then_judge') == 0
+    rows = {row['id']: row for row in traces()}
+    assert (rows['0']['reward'], rows['0']['reward_reason']) == (0.0, 'guessed')
+    assert len(judged.judge_calls()) == 2
+
+
+def test_then_judge_keeps_math_verify_without_a_solution(judged):
+    Path('questions.json').write_text(json.dumps([MIXED[0] | {'solution': ''}]))
+    assert judged.run(grader='math_verify_then_judge') == 0
+    assert traces()[0]['reward'] == 1.0
+    assert judged.judge_calls() == []
+
+
+def test_then_judge_requires_a_judge_section(judged):
+    with pytest.raises(ValueError, match='judge section'):
+        judged.run(grader='math_verify_then_judge', judge=None)
+    assert not judged.calls
+
+
 def test_judge_has_its_own_server_and_key(judged, monkeypatch):
     monkeypatch.setenv('LABELER_API_KEY', 'generator-secret')
     assert judged.run() == 0

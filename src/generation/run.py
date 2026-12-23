@@ -59,6 +59,21 @@ async def math_verify_or_judge(row, judge):
     # Use math-verify if there's a reference answer.
     if (row['reference'] or '').strip():
         return math_verify_grade(row), None
+    return await _judge(row, judge)
+
+
+async def math_verify_then_judge(row, judge):
+    """math-verify scores a wrong final answer 0 without a request; the judge grades the rest, so
+    a right answer reached by a wrong argument (or a guessed Yes/No) still scores 0."""
+    reward = math_verify_grade(row)
+    if reward == 0.0:
+        return 0.0, 'The final answer does not match the reference'
+    if reward is not None and not (row['solution'] or '').strip():
+        return reward, None
+    return await _judge(row, judge)
+
+
+async def _judge(row, judge):
     # Use the judge only if there's a solution to check against.
     if not (row['solution'] or '').strip():
         return None, None
@@ -70,8 +85,13 @@ async def math_verify_or_judge(row, judge):
 
 
 # name -> async grade(row, judge) -> (reward, reason), where row is the finished output row.
-# judge is None unless the grader is math_verify_or_judge.
-GRADERS = {'math_verify': _math_verify, 'math_verify_or_judge': math_verify_or_judge}
+# judge is None unless the grader is in JUDGED.
+GRADERS = {
+    'math_verify': _math_verify,
+    'math_verify_or_judge': math_verify_or_judge,
+    'math_verify_then_judge': math_verify_then_judge,
+}
+JUDGED = frozenset({'math_verify_or_judge', 'math_verify_then_judge'})
 
 
 def check_grader(config):
@@ -79,7 +99,7 @@ def check_grader(config):
     grader, judge = config.get('grader'), config.get('judge')
     if grader is not None and grader not in GRADERS:
         raise ValueError(f'Unknown grader {grader!r}; registered: {", ".join(GRADERS) or "none"}')
-    if grader != 'math_verify_or_judge':
+    if grader not in JUDGED:
         return
     if not isinstance(judge, dict):
         raise ValueError(f'{grader} requires a judge section')
@@ -130,7 +150,7 @@ class Judge:
 
 def make_judge(config):
     """Return the judge if the config's grader needs one, else None."""
-    if config.get('grader') != 'math_verify_or_judge':
+    if config.get('grader') not in JUDGED:
         return None
     return Judge(config['judge'])
 
@@ -151,8 +171,8 @@ def load_config(path):
     if config.get('prompt') is not None and '{question}' not in config['prompt']:
         raise ValueError('prompt must contain {question}')
     check_grader(config)
-    if config.get('grader') == 'math_verify_or_judge' and not config.get('solution_column'):
-        raise ValueError('math_verify_or_judge requires solution_column')
+    if config.get('grader') in JUDGED and not config.get('solution_column'):
+        raise ValueError(f'{config["grader"]} requires solution_column')
     if not isinstance(config.get('chat_template_kwargs'), dict | None):
         raise ValueError('chat_template_kwargs must be a mapping or null')
     return config
